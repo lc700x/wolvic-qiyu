@@ -307,6 +307,20 @@ mozilla::gfx::VRControllerType GetVRControllerTypeByDevice(device::DeviceType aT
       result = mozilla::gfx::VRControllerType::YvrTouch2;
 #endif
       break;
+    case device::Qiyu3:
+    case device::QiyuDream:
+    case device::QiyuDreamPro:
+    case device::QiyuMix:
+    case device::QiyuX:
+      // Qiyu devices were added to Device.h but never mapped here. Without this,
+      // entering any WebXR/immersive page (e.g. 720yun VR mode) calls
+      // PushFramePoses -> GetVRControllerTypeByDevice(QiyuDream=25), falls through
+      // to the default branch and trips assert(!"Unknown controller type."),
+      // aborting the VRB Render thread and freezing the whole headset.
+      // The Qiyu flavor uses stock GeckoView external VR protocol v19, whose
+      // controller model closest to Qiyu's 6DoF controllers is OculusTouch3.
+      result = mozilla::gfx::VRControllerType::OculusTouch3;
+      break;
     case device::UnknownType:
     default:
       result = mozilla::gfx::VRControllerType::_empty;

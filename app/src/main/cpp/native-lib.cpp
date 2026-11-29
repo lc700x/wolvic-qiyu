@@ -17,6 +17,7 @@
 #include <android_native_app_glue.h>
 #endif
 #include <cstdlib>
+#include <mutex>
 #include <vrb/RunnableQueue.h>
 #if defined(OPENXR)
 #include "DeviceDelegateOpenXR.h"
@@ -63,6 +64,8 @@ GetAssetManager(JNIEnv *aEnv, jobject aActivity) {
 
 
 struct AppContext {
+  std::mutex mLooperMutex;
+  ALooper* mLooper { nullptr };
   vrb::RunnableQueuePtr mQueue;
   BrowserEGLContextPtr mEgl;
   PlatformDeviceDelegatePtr mDevice;
@@ -137,8 +140,9 @@ extern "C" {
 
 void
 android_main(android_app *aAppState) {
-  if (!ALooper_forThread()) {
-    ALooper_prepare(0);
+  ALooper* looper = ALooper_forThread();
+  if (!looper) {
+    looper = ALooper_prepare(0);
   }
 
   // Attach JNI thread
@@ -146,13 +150,18 @@ android_main(android_app *aAppState) {
   (*aAppState->activity->vm).AttachCurrentThread(&jniEnv, nullptr);
 
   // Set up activity & SurfaceView life cycle callbacks
-  aAppState->userData = sAppContext.get();
   aAppState->onAppCmd = CommandCallback;
 
 
   if (!sAppContext) {
     sAppContext = std::make_shared<AppContext>();
     sAppContext->mQueue = vrb::RunnableQueue::Create(aAppState->activity->vm);
+  }
+  aAppState->userData = sAppContext.get();
+  ALooper_acquire(looper);
+  {
+    std::lock_guard<std::mutex> lock(sAppContext->mLooperMutex);
+    sAppContext->mLooper = looper;
   }
 
   sAppContext->mQueue->AttachToThread();
@@ -188,18 +197,22 @@ android_main(android_app *aAppState) {
 #endif
 
 #if defined(QIYU)
-  // Probe the OpenXR path first on Qiyu. The factory runtime's
-  // XR_QIYU_passthrough extension is the only path that can submit camera and
-  // Wolvic projection layers in one compositor frame. If that extension/runtime
-  // is absent, retain the native SXR delegate for older firmware.
-  if (DeviceUtils::GetDeviceTypeFromSystem() != device::UnknownType) {
+  // Preserve the established passthrough path: use OpenXR only when its
+  // compositor passthrough extension is available (plus Qiyu X, whose OpenXR
+  // runtime is already the required input/display path). Other Qiyu models
+  // keep the native SXR delegate so their existing passthrough behavior is not
+  // changed by exit handling work.
+  const device::DeviceType qiyuDeviceType = DeviceUtils::GetDeviceTypeFromSystem();
+  if (qiyuDeviceType != device::UnknownType) {
     auto openxr = DeviceDelegateOpenXR::Create(BrowserWorld::Instance().GetRenderContext(),
                                                 &sAppContext->mJavaContext);
-    if (OpenXRExtensions::IsRuntimeAvailable() &&
-        OpenXRExtensions::IsExtensionSupported("XR_QIYU_passthrough")) {
+    const bool qiyuX = qiyuDeviceType == device::QiyuX;
+    const bool qiyuPassthrough = OpenXRExtensions::IsExtensionSupported("XR_QIYU_passthrough");
+    if (OpenXRExtensions::IsRuntimeAvailable() && (qiyuX || qiyuPassthrough)) {
       openxr->SetNativeWindow(aAppState->window);
       sAppContext->mDevice = openxr;
-      VRB_LOG("Using QIYU OpenXR device delegate with XR_QIYU_passthrough");
+      VRB_LOG("Using QIYU OpenXR device delegate (qiyuX=%s passthrough=%s)",
+              qiyuX ? "yes" : "no", qiyuPassthrough ? "yes" : "no");
     } else {
       auto qiyu = DeviceDelegateQiyu::Create(BrowserWorld::Instance().GetRenderContext(),
                                               &sAppContext->mJavaContext);
@@ -224,6 +237,14 @@ android_main(android_app *aAppState) {
     if (!aAppState->window || !sAppContext->mEgl)
       return;
 
+    // HOME/Android lifecycle pause must not re-enter a VR session. Thru3D keeps
+    // the XR session suspended and resumes it on the next focused/READY event;
+    // entering here while the activity is paused races runtime teardown and
+    // can abort inside the device delegate.
+    if (BrowserWorld::Instance().IsPaused()) {
+      return;
+    }
+
     if (!BrowserWorld::Instance().IsGLInitialized()) {
       BrowserWorld::Instance().InitializeGL();
     }
@@ -235,14 +256,24 @@ android_main(android_app *aAppState) {
     }
   };
   // If 0 returns immediately without blocking. If negative, waits indefinitely for events.
-  auto computeALooperTimeout = [aAppState]() {
+  bool activityFinishRequested = false;
+  auto computeALooperTimeout = [aAppState, &activityFinishRequested]() {
+      // QIYU exit/HOME fix: never block indefinitely here. OpenXR session
+      // events (STOPPING -> EXITING) are polled by ProcessEvents() *outside*
+      // ALooper, so an infinite ALooper wait prevents the render thread from
+      // ever observing them. That left the app paused with a live session and
+      // froze the compositor on the last frame. A bounded timeout keeps the
+      // loop pumping OpenXR events until Android delivers destroy.
+      if (activityFinishRequested) {
+          return 50;
+      }
       if (sAppContext->mDevice && sAppContext->mDevice->ShouldExitRenderLoop()) {
           return 0;
       }
       if (BrowserWorld::Instance().IsPaused() && aAppState->destroyRequested == 0) {
-          // OpenXR events are polled outside ALooper; check periodically until
-          // the runtime stops the session, then sleep for Android lifecycle events.
-          return sAppContext->mDevice->IsInVRMode() ? 50 : -1;
+          // Even while paused, keep polling so the session state machine can
+          // reach EXITING and the activity can finish cleanly.
+          return 50;
       }
       return 0;
   };
@@ -267,22 +298,47 @@ android_main(android_app *aAppState) {
     // OpenXR requires to wait for the XR_SESSION_STATE_READY to start presenting
     // We need to call ProcessEvents to make sure we receive the event.
     sAppContext->mDevice->ProcessEvents();
-    if (sAppContext->mDevice->ShouldExitRenderLoop()) {
-#if (AOSP)
-      GameActivity_finish(aAppState->activity);
+    const bool shouldExit = sAppContext->mDevice->ShouldExitRenderLoop();
+    if (!shouldExit) {
+      MaybeInitGLAndEnterVR();
+    }
+    if (sAppContext->mEgl) {
+      sAppContext->mEgl->MakeCurrent();
+    }
+    // Drain Java lifecycle work before handling runtime exit. onPause may be
+    // synchronously waiting for one of these runnables.
+    sAppContext->mQueue->ProcessRunnables();
+    if (shouldExit) {
+      if (!activityFinishRequested) {
+        activityFinishRequested = true;
+#if defined(QIYU)
+        // QIYU: do NOT post ANativeActivity_finish here. On the Qiyu Monado
+        // firmware, finishing the activity while the runtime drives the
+        // session STOPPING -> IDLE transition blocks the main thread in
+        // activityPaused for ~1 minute and trips the system_server Watchdog
+        // (recorded in the handoff as a failed approach). Instead the Java
+        // layer requestNativeExit() waits for the session to reach IDLE and
+        // then terminates the process itself, which avoids both the finish
+        // deadlock and the frozen last frame a raw kill used to leave behind.
+        VRB_LOG("OpenXR exit requested; session clean, leaving process teardown to Java (QIYU)");
 #else
-      ANativeActivity_finish(aAppState->activity);
+#if (AOSP)
+        GameActivity_finish(aAppState->activity);
+#else
+        ANativeActivity_finish(aAppState->activity);
 #endif
+        VRB_LOG("OpenXR exit requested; activity finish posted");
+#endif
+      }
       continue;
     }
-#endif
-
+#else
     MaybeInitGLAndEnterVR();
-
     if (sAppContext->mEgl) {
       sAppContext->mEgl->MakeCurrent();
     }
     sAppContext->mQueue->ProcessRunnables();
+#endif
 
     if (!BrowserWorld::Instance().IsPaused() && sAppContext->mDevice->IsInVRMode()) {
       BrowserWorld::Instance().Draw();
@@ -298,6 +354,13 @@ android_main(android_app *aAppState) {
   sAppContext->mEgl->Destroy();
   sAppContext->mEgl.reset();
   sAppContext->mDevice.reset();
+  {
+    std::lock_guard<std::mutex> lock(sAppContext->mLooperMutex);
+    if (sAppContext->mLooper) {
+      ALooper_release(sAppContext->mLooper);
+      sAppContext->mLooper = nullptr;
+    }
+  }
 
   aAppState->activity->vm->DetachCurrentThread();
   VRB_LOG("Exiting native thread");
@@ -307,6 +370,10 @@ JNI_METHOD(void, queueRunnable)
 (JNIEnv *aEnv, jobject, jobject aRunnable) {
   if (sAppContext) {
     sAppContext->mQueue->AddRunnable(aEnv, aRunnable);
+    std::lock_guard<std::mutex> lock(sAppContext->mLooperMutex);
+    if (sAppContext->mLooper) {
+      ALooper_wake(sAppContext->mLooper);
+    }
   } else {
     VRB_ERROR("Failed to queue Runnable from UI thread. Render thread AppContext has not been initialized.")
   }

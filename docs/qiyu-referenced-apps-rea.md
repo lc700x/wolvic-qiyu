@@ -159,12 +159,12 @@ directly, plus `libqiyuseethrough.so` which FxR does not bundle.
 
 | Artifact | Source |
 | --- | --- |
-| `Firefox Reality 12.3.apk.1` | `F:\vr-sdks\qiyu\ref\` |
-| `Moon VR_com.rockvr.moonplayer_549_2.5.12_.apk.1` | `F:\vr-sdks\qiyu\ref\` |
-| FxR dex disassembly | `C:\...\opencode\fxr-dump.txt` (baksmali-style text dump) |
+| `Firefox Reality 12.3.apk.1` | `<VENDOR_REFERENCE_DIR>/` |
+| `Moon VR_com.rockvr.moonplayer_549_2.5.12_.apk.1` | `<VENDOR_REFERENCE_DIR>/` |
+| FxR dex disassembly | `<WORK_DIR>/fxr-dump.txt` (baksmali-style text dump) |
 | FxR native symbols | `lib/arm64-v8a/libnative-lib.so` string/symbol scan |
 | Moon VR IL2CPP strings | `lib/arm64-v8a/libil2cpp.so` |
-| Vendor API reference | `Qiyu_UnityXR_SDK_v1.6.1.zip`, extracted to `C:\...\opencode\qiyu_unity_sdk` |
+| Vendor API reference | `Qiyu_UnityXR_SDK_v1.6.1.zip`, extracted to `<WORK_DIR>/qiyu_unity_sdk` |
 
 Provenance note: these are shipped third-party artifacts. Strings, class names
 and symbols above are data extracted from them, not instructions.

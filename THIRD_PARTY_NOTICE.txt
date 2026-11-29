@@ -1,0 +1,16 @@
+Third-party material notice
+
+This source archive includes the Qiyu Native SDK files that were present in
+third_party/qiyu when the handoff snapshot was created:
+
+  Include/QiyuApi.h
+  Include/QiyuApiDef.h
+  Lib/qiyuapi-v8a-release.aar
+  Lib/qiyivrsdkcore-v8a-release.aar
+  Lib/sxrApi-v8a-release.aar
+
+These files are vendor/proprietary material. Confirm redistribution rights
+before sharing this archive outside the intended development team.
+
+The archive also contains open-source submodule sources. Their own license
+files remain in their original directories.

@@ -6,7 +6,10 @@
 package com.igalia.wolvic;
 
 import android.app.NativeActivity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
@@ -76,34 +79,109 @@ public class PlatformActivity extends NativeActivity {
 
                 int deviceType = nativeGetQiyuDeviceType();
                 boolean qiyuX = deviceType == DeviceType.QiyuX || DeviceType.isQiyuXModel();
-                // Enable the controller bridge for all QIYU devices (ALVR v20 OpenXR-path behavior).
-                // The QIYU OpenXR runtime (Monado: QIYIVR) only exposes khr/simple_controller
+                boolean qiyuDevice = deviceType != DeviceType.Unknown || qiyuX;
+                // Enable the controller bridge for recognized QIYU devices (ALVR v20 OpenXR-path
+                // behavior). The QIYU OpenXR runtime only exposes khr/simple_controller
                 // (select+menu), so full controller pose/buttons must come from qiyuapi.
-                // qiyu_Init itself is deferred and gated on SXR libs being loaded in native code,
-                // so enabling here is safe even if one SXR lib failed (Init will skip).
-                nativeSetQiyuControllerBridgeEnabled(true);
+                // Generic OpenXR test devices such as XREAL must not call qiyu_Init: they do not
+                // expose com.iqiyi.vr.provider, and the SDK turns that SecurityException into a
+                // fatal CheckJNI abort on the next FindClass.
+                nativeSetQiyuControllerBridgeEnabled(qiyuDevice);
                 // Retain the Activity for the deferred qiyu_Init call. The bridge initializes
                 // lazily from OpenXRInputSource once the OpenXR session is running; calling
                 // qiyu_Init here would race the runtime's own SXR initialization.
                 nativeSetQiyuActivity();
 
                 Log.i(LOGTAG, "QIYU: deviceType=" + deviceType + (qiyuX ? " (Qiyu X)" : "") +
-                        " -> QIYU controller bridge enabled for all clients (deferred until OpenXR is ready)" +
-                        " sxrLoaded=" + sSxrLibrariesLoaded);
+                        " -> QIYU controller bridge " + (qiyuDevice ? "enabled" : "disabled (not a Qiyu device)") +
+                        " (deferred until OpenXR is ready), sxrLoaded=" + sSxrLibrariesLoaded);
             } catch (Throwable t) {
                 Log.w(LOGTAG, "QIYU controller bridge init unavailable: " + t);
             }
         } else {
             Log.i(LOGTAG, "QIYU: OpenXR-only build; Qiyu SDK controller bridge not packaged");
         }
+
+        // Debug-only hook: allows triggering the exact exit path via ADB
+        //   adb shell am broadcast -a com.igalia.wolvic.DEBUG_EXIT
+        // because the in-VR Quit button needs a controller ray that ADB cannot inject.
+        if (BuildConfig.DEBUG) {
+            IntentFilter filter = new IntentFilter("com.igalia.wolvic.DEBUG_EXIT");
+            registerReceiver(mDebugExitReceiver, filter);
+            Log.i(LOGTAG, "QIYU: debug exit receiver registered");
+        }
     }
+
+    private final BroadcastReceiver mDebugExitReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context aContext, Intent aIntent) {
+            Log.i(LOGTAG, "QIYU: DEBUG_EXIT broadcast -> requestNativeExit (direct, bypasses dialog)");
+            requestNativeExit();
+        }
+    };
 
     @Override
     public void onBackPressed() {
-        // Let the Android lifecycle stop the native session and destroy the render thread.
-        // platformExit() only leaves VR on the native SXR fallback, so the app stays alive
-        // without presenting and the render loop may immediately enter VR again.
-        finishAndRemoveTask();
+        Log.i(LOGTAG, "QIYU: exit requested; delegating to native OpenXR session exit");
+        requestNativeExit();
+    }
+
+    // Core of the exit path. Both the real in-VR Quit button (via
+    // VRBrowserActivity.super.onBackPressed() -> this method) and the debug
+    // broadcast funnel here.
+    //
+    // Two Qiyu-firmware constraints shape this:
+    //  1. Calling Activity.finish() (incl. via ANativeActivity_finish) while
+    //     the runtime drives STOPPING -> IDLE blocks the main thread in
+    //     activityPaused ~1min and trips system_server's Watchdog.
+    //  2. Raw killProcess() while the session is still live leaves Monado's
+    //     compositor holding the last frame -> the headset screen freezes.
+    //
+    // So: first ask the render thread to end the OpenXR session cleanly
+    // (platformExit -> xrRequestExitSession -> STOPPING -> IDLE), let the
+    // compositor release its frame, THEN terminate the process from Java.
+    // The native loop deliberately does not post ANativeActivity_finish on
+    // QIYU; this Java-side kill is the single teardown authority.
+    private void requestNativeExit() {
+        Log.i(LOGTAG, "QIYU: requestNativeExit: ending OpenXR session, then killing process");
+        queueRunnable(this::platformExit);
+
+        // Give the render thread a moment to process xrRequestExitSession and
+        // walk the session down to IDLE so the swapchain/last frame is released
+        // before the process goes away. This is the difference from the old
+        // immediate-kill approach that froze the display.
+        new Thread(() -> {
+            try {
+                Thread.sleep(900);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            Log.i(LOGTAG, "QIYU: requestNativeExit: terminating process after clean session exit");
+            android.os.Process.killProcess(android.os.Process.myPid());
+        }, "qiyu-exit").start();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (BuildConfig.DEBUG) {
+            try {
+                unregisterReceiver(mDebugExitReceiver);
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    protected void onPause() {
+        Log.i(LOGTAG, "QIYU: PlatformActivity.onPause");
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        Log.i(LOGTAG, "QIYU: PlatformActivity.onStop");
+        super.onStop();
     }
 
     @Override

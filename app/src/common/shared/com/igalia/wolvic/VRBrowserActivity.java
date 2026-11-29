@@ -1003,8 +1003,14 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
                         getString(R.string.exit_confirm_dialog_button_quit),
                 }, (index, isChecked) -> {
                     if (index == PromptDialogWidget.POSITIVE) {
+                        // Qiyu must let the platform delegate stop OpenXR/SXR first;
+                        // an unconditional finish here raced native session teardown
+                        // and could leave the last frame frozen. Other backends keep
+                        // their existing finish behavior.
                         VRBrowserActivity.super.onBackPressed();
-                        finishAndRemoveTask();
+                        if (!DeviceType.isQiyu()) {
+                            finishAndRemoveTask();
+                        }
                     }
                 });
     }

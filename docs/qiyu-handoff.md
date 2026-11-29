@@ -60,7 +60,7 @@ Copy-Item -Force app\build\outputs\apk\qiyuArm64GeckoGeneric\release\Wolvic-qiyu
 
 - Release APK is currently **debug-signed** (`userProperties.useDebugSigningOnRelease=true`) — sideload/QA only.
 - `versionCode` is static (`userProperties.useStaticVersionCode=true`).
-- Qiyu SDK path comes from `local.properties` → `qiyuSdkDir=F:/wolvic/third_party/qiyu` (`Include/` + `Lib/*release*.aar`).
+- Qiyu SDK path comes from `local.properties` → `qiyuSdkDir=<WORKSPACE>/third_party/qiyu` (`Include/` + `Lib/*release*.aar`).
 - Keep `sxrApi-v8a-release.aar`; do not replace it with the newer `svrApi-release.aar` from `Qiyu_UnityXR_SDK_v1.6.1.zip`. That newer `libsxrapi.so` starts SXR at ~72 fps but the native `qiyuapi` path renders a black scene on Qiyu X.
 - Passthrough is disabled for now. `QiyuXRCore.aar` must not be used with the old SXR lib: `QVR_EnableSeeThrough` initializes `SxrPlugin`, fails to resolve `sxrGetSensorHeadOffset`, and SIGSEGVs. Provider status alone leaves `RgbCameraStatus=0` and black-screens the scene.
 - Pure-OpenXR fallback build: add `-PqiyuControllerBridge=false` (no SDK classes/libs).
@@ -103,10 +103,10 @@ sxr : FPS: 71.8x
 
 ## 8. Reference material used
 
-- Official SDK: `third_party/qiyu/Include/QiyuApi.h`, `Qiyu_UnityXR_SDK_v1.5.0.zip`, `Qiyu_Unreal_SDK_v1.5.0.zip` (under `F:\vr-sdks\qiyu`).
-- Working reference clients: `F:\vr-sdks\qiyu\ref\Wolvic-qiyu-arm64-gecko-generic-debug-itk2026 9 29.apk.1`, `F:\vr-sdks\qiyu\ref\Firefox Reality 12.3.apk.1`.
-- Comparison implementation: `F:\alvr-openxr-v20` (`alvr/client_openxr/src/qiyu_backend.cpp`).
-- Logs analysed: `F:\wolvic\.log\log (3..8).log.txt` and `%TEMP%\BNZ.*\log.txt` captures.
+- Official SDK: `third_party/qiyu/Include/QiyuApi.h`, `Qiyu_UnityXR_SDK_v1.5.0.zip`, `Qiyu_Unreal_SDK_v1.5.0.zip` (under `<VENDOR_SDK_DIR>`).
+- Working reference clients: `<VENDOR_REFERENCE_DIR>/Wolvic-qiyu-arm64-gecko-generic-debug.apk`, `<VENDOR_REFERENCE_DIR>/Firefox Reality 12.3.apk.1`.
+- Comparison implementation: `<ALVR_OPENXR_DIR>` (`alvr/client_openxr/src/qiyu_backend.cpp`).
+- Logs analysed: `<LOG_DIR>/log (3..8).log.txt` and `<TEMP>/BNZ.*/log.txt` captures.
 
 ## 9. Commit trail
 

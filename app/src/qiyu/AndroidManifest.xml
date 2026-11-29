@@ -27,9 +27,21 @@
     </queries>
 
     <application>
+        <!-- Match the working Qiyu/OpenXR applications (Thru3D and Supermoon):
+             these flags make Qiyu Home classify this as a VR/OpenXR app. -->
+        <meta-data android:name="com.yvr.intent.category.VR" android:value="vr_only" />
+        <meta-data android:name="qiyu-sdk-flag" android:value="true" />
+        <!-- Qiyu XrDock's DockUtil.isTopOxr() -> PMExt.isOXRApplcation() reads exactly this
+             meta-data to decide whether the top app is an OXR app. Without it, a right-hand
+             HOME press is converted by XrDock into a system HOME key (sendHomeKey ->
+             Instrumentation.KEYCODE_HOME) which deadlocks vendor.qiyi.hardware.openxrstatus
+             and trips system_server's Watchdog. Qiyu Home itself declares this flag. -->
+        <meta-data android:name="qiyu-sdk-oxr" android:value="true" />
         <activity
             android:name=".VRBrowserActivity"
-            android:screenOrientation="landscape">
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            tools:replace="android:launchMode">
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="native-lib" />

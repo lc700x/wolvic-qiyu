@@ -1,0 +1,35 @@
+Verified build environment
+==========================
+
+JDK: 21
+Gradle wrapper: 8.13
+Android Gradle Plugin: 8.11.1
+Kotlin: 2.2.21
+compileSdk: 36
+targetSdk: 34
+minSdk: 26
+Qiyu minSdk: 29
+ABI: arm64-v8a
+NDK: 27.0.12077973
+CMake: 3.22.1
+Build Tools: 36.0.0
+OpenXR loader for Qiyu: 1.0.34
+Default GeckoView branch: nightly
+GeckoView nightly version: 153.0.20260615093007
+
+Verified official release APK:
+  name: Wolvic-qiyu-1.11.38-release-arm64-signed.apk
+  versionName: 1.11.38
+  versionCode: 203331205
+  size: 142312542 bytes
+  signature: APK Signature Scheme v3 (v2 also available for Android 10 compatibility)
+  certificate DN: CN=Wolvic Qiyu Release, OU=Qiyu, O=Wolvic, L=Shenzhen, ST=Guangdong, C=CN
+  certificate SHA-256: 3B8EBB1C68C965F89E893F356E0DB946BFAC50E0D7EF752BAC4D50A8CBD7FA75
+  APK SHA-256: 384C0A40B31C90F2A1CED09805A073C91EF368BC386C9E82E699A35A9CA7315B
+
+The generated versionCode is time-based and changes with each Gradle
+configuration invocation. Always read the final value from the produced APK.
+
+The keystore and its credentials are intentionally not included in this repository
+or release archive. Preserve the release keystore outside source control for
+future signed updates.

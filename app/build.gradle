@@ -104,7 +104,7 @@ def getQiyuSdkDir = { ->
     // QIYU Native SDK (headers + Lib AARs). Used by the Qiyu platform build to bundle
     // controller/runtime libraries (e.g. libqiyuapi.so). Point this at an extracted
     // Qiyu_Native_SDK (containing Include/ and Lib/) or at a directory with AARs/jni libs.
-    // ALVR uses the same SDK family; see https://dev-qiyu.iqiyi.com/ and F:\vr-sdks\qiyu.
+    // ALVR uses the same SDK family; see https://dev-qiyu.iqiyi.com/ and the separately supplied vendor SDK.
     if (gradle.hasProperty("localProperties.qiyuSdkDir")) {
         return gradle."localProperties.qiyuSdkDir"
     }
@@ -120,6 +120,12 @@ def getQiyuSdkDir = { ->
 // qiyu_Init is deferred until the OpenXR input path is live, and only runs on Qiyu X where the
 // runtime does not supply complete controllers. Pass -PqiyuControllerBridge=false to build the
 // old pure-OpenXR APK (no app-side SXR classes/libraries).
+//
+// NOTE (verified 2026-11-29): with the bridge enabled the full controller data (pose, A/X/B/Y,
+// thumbstick, grip, battery, haptics) works, AND WebXR (immersiveweb.dev, wonderlandengine.com)
+// renders correctly with NO APP_CMD_PAUSE / Watchdog. Earlier "WebXR freezes with the bridge"
+// observations were from a contaminated device state (qvrd dead / compositor stuck after repeated
+// crash tests), not from this code. Keep the bridge ON by default for full controller support.
 def qiyuBridgeProperty = project.findProperty('qiyuControllerBridge')
 def qiyuControllerBridge = qiyuBridgeProperty == null ||
         qiyuBridgeProperty.toString().isEmpty() ||
@@ -133,7 +139,7 @@ def qiyuControllerBridge = qiyuBridgeProperty == null ||
 // passthrough is routed through the system see-through service instead.
 
 // Version names for Gecko and Chromium releases.
-def GECKO_VERSION_NAME = '1.11.30'
+def GECKO_VERSION_NAME = '1.11.38'
 def CHROMIUM_VERSION_NAME = '1.5'
 
 android {

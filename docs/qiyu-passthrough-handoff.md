@@ -233,7 +233,7 @@ with `GH_TOKEN` from `git credential fill`.
 
 ## 10. Why the controller-bridge pattern does not transfer to passthrough
 
-The controller bridge (see `F:\alvr-openxr-v20\qiyux_fix_controller.txt`) works
+The controller bridge (see the external ALVR Qiyu controller reference notes) works
 because input is *data*. It loads `qiyivrsdkcore`, `sxrapi`, `ashreader` and
 `qiyuapi` with `System.loadLibrary` in that order (JNI_OnLoad is what
 initialises `QVR_Init`'s globals; `dlopen` does not run it), then calls

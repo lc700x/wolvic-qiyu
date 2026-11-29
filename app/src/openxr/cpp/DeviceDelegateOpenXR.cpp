@@ -31,6 +31,10 @@
 #include <sstream>
 #include <string.h>
 
+#if defined(QIYU)
+#include <sys/system_properties.h>
+#endif
+
 #include "VRBrowser.h"
 
 #include <openxr/openxr.h>
@@ -128,6 +132,104 @@ struct DeviceDelegateOpenXR::State {
   bool handTrackingEnabled { true };
   bool shouldUsePassthrough { false };
   bool exitRequested { false };
+#if defined(QIYU)
+  int64_t colorSwapchainFormat { 0 };
+  bool srgbWriteControlSupported { false };
+  bool colorDiagnosticEnabled { false };
+  bool colorDiagnosticSampleFrame { false };
+  uint32_t colorDiagnosticFrame { 0 };
+  uint32_t boundEyeIndex { 0 };
+
+  void UpdateColorDiagnosticState() {
+    char propertyValue[PROP_VALUE_MAX] = {};
+    __system_property_get("debug.wolvic.color_diag", propertyValue);
+#if defined(NDEBUG)
+    const bool defaultEnabled = false;
+#else
+    const bool defaultEnabled = true;
+#endif
+    const bool requested = propertyValue[0] == '\0' ? defaultEnabled : propertyValue[0] == '1';
+    const bool wasEnabled = colorDiagnosticEnabled;
+    colorDiagnosticEnabled = requested;
+
+    if (requested) {
+      ++colorDiagnosticFrame;
+      colorDiagnosticSampleFrame = !wasEnabled || colorDiagnosticFrame % 120U == 0;
+    } else {
+      colorDiagnosticSampleFrame = false;
+    }
+
+    if (requested != wasEnabled) {
+      VRB_LOG("QIYUCOLOR diagnostics=%s; sample_interval=120 frames",
+              requested ? "enabled" : "disabled");
+    }
+  }
+
+  void LogColorDiagnosticSample(const OpenXRSwapChainPtr& swapChain, uint32_t eyeIndex) const {
+    if (!colorDiagnosticSampleFrame || !swapChain) {
+      return;
+    }
+
+    GLint previousFramebuffer = 0;
+    GLint previousPackAlignment = 4;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFramebuffer);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &previousPackAlignment);
+
+    swapChain->BindFBO();
+    const GLenum framebufferStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    const GLboolean framebufferSrgb = srgbWriteControlSupported
+        ? glIsEnabled(GL_FRAMEBUFFER_SRGB_EXT)
+        : GL_FALSE;
+    GLint colorEncoding = -1;
+#if defined(GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING)
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                          GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING,
+                                          &colorEncoding);
+#endif
+
+    const int width = swapChain->Width();
+    const int height = swapChain->Height();
+    const int sampleWidth = std::min(8, width);
+    const int sampleHeight = std::min(8, height);
+    if (framebufferStatus != GL_FRAMEBUFFER_COMPLETE || sampleWidth <= 0 || sampleHeight <= 0) {
+      glBindFramebuffer(GL_FRAMEBUFFER, previousFramebuffer);
+      VRB_WARN("QIYUCOLOR frame=%u eye=%u framebuffer_status=0x%x; pixel_sample=skipped",
+               colorDiagnosticFrame, eyeIndex, framebufferStatus);
+      return;
+    }
+
+    std::array<uint8_t, 8 * 8 * 4> pixels{};
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels((width - sampleWidth) / 2, (height - sampleHeight) / 2,
+                 sampleWidth, sampleHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    glPixelStorei(GL_PACK_ALIGNMENT, previousPackAlignment);
+    glBindFramebuffer(GL_FRAMEBUFFER, previousFramebuffer);
+
+    std::array<uint32_t, 4> sums{};
+    std::array<uint8_t, 4> minima;
+    std::array<uint8_t, 4> maxima{};
+    minima.fill(255);
+    const uint32_t pixelCount = static_cast<uint32_t>(sampleWidth * sampleHeight);
+    for (uint32_t pixel = 0; pixel < pixelCount; ++pixel) {
+      for (uint32_t channel = 0; channel < 4; ++channel) {
+        const uint8_t value = pixels[pixel * 4 + channel];
+        sums[channel] += value;
+        minima[channel] = std::min(minima[channel], value);
+        maxima[channel] = std::max(maxima[channel], value);
+      }
+    }
+
+    VRB_LOG("QIYUCOLOR frame=%u eye=%u framebuffer_status=0x%x color_encoding=%d "
+            "srgb_control=%s srgb_write=%d "
+            "sample=%dx%d rgba_avg=%u,%u,%u,%u rgba_min=%u,%u,%u,%u rgba_max=%u,%u,%u,%u",
+            colorDiagnosticFrame, eyeIndex, framebufferStatus, colorEncoding,
+            srgbWriteControlSupported ? "supported" : "unsupported",
+            framebufferSrgb == GL_TRUE ? 1 : 0, sampleWidth, sampleHeight,
+            sums[0] / pixelCount, sums[1] / pixelCount, sums[2] / pixelCount, sums[3] / pixelCount,
+            minima[0], minima[1], minima[2], minima[3],
+            maxima[0], maxima[1], maxima[2], maxima[3]);
+  }
+#endif
 
   bool IsPositionTrackingSupported() {
       // No runtime (e.g. Qiyu MIX without OpenXR broker): treat as unsupported instead of throwing.
@@ -413,6 +515,28 @@ struct DeviceDelegateOpenXR::State {
     CHECK_XRCMD(xrEnumerateSwapchainFormats(session, (uint32_t)swapchainFormats.size(), &swapchainFormatCount,
                                             swapchainFormats.data()));
     VRB_LOG("OpenXR Available color formats: %d", swapchainFormatCount);
+#if defined(QIYU)
+    std::stringstream formats;
+    for (uint32_t i = 0; i < swapchainFormatCount; ++i) {
+      formats << "0x" << std::hex << swapchainFormats[i];
+      if (i + 1 < swapchainFormatCount) {
+        formats << ",";
+      }
+    }
+    VRB_LOG("QIYUCOLOR available_swapchain_formats=%s", formats.str().c_str());
+
+    GLint extensionCount = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &extensionCount);
+    for (GLint i = 0; i < extensionCount; ++i) {
+      const char* extension = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, i));
+      if (extension && strcmp(extension, "GL_EXT_sRGB_write_control") == 0) {
+        srgbWriteControlSupported = true;
+        break;
+      }
+    }
+    VRB_LOG("QIYUCOLOR srgb_write_control=%s",
+            srgbWriteControlSupported ? "supported" : "not_supported");
+#endif
   }
 
   bool SupportsColorFormat(int64_t aColorFormat) {
@@ -451,6 +575,10 @@ struct DeviceDelegateOpenXR::State {
     for (uint32_t i = 0; i < viewCount; i++) {
       auto swapChain = OpenXRSwapChain::create();
       XrSwapchainCreateInfo info = GetSwapChainCreateInfo();
+#if defined(QIYU)
+      VRB_LOG("QIYUCOLOR swapchain eye=%u format=%lld size=%ux%u samples=%u",
+              i, static_cast<long long>(info.format), info.width, info.height, info.sampleCount);
+#endif
       swapChain->InitFBO(render, session, info, GetFBOAttributes());
       eyeSwapChains.push_back(swapChain);
     }
@@ -586,12 +714,66 @@ struct DeviceDelegateOpenXR::State {
   }
 
   XrSwapchainCreateInfo GetSwapChainCreateInfo(uint32_t w = 0, uint32_t h = 0) {
-#if OCULUSVR || PFDMXR
+#if defined(QIYU)
+    if (swapchainFormats.empty()) {
+      InitializeSwapChainFormats();
+    }
+
+    // Wolvic's content is already sRGB-encoded. An RGBA8 swapchain is treated as
+    // linear by the Qiyu OpenXR compositor and gets sRGB-encoded a second time
+    // (the PM5544 capture maps 189 -> 224 and 130 -> 190). Prefer an sRGB
+    // swapchain and keep GL_FRAMEBUFFER_SRGB disabled so the transfer function is
+    // applied exactly once by the runtime.
+    const char* selectedBy = "qiyu_srgb_swapchain";
+    int64_t colorFormat = 0;
+    char requestedFormat[PROP_VALUE_MAX] = {};
+    __system_property_get("debug.wolvic.qiyu.color_format", requestedFormat);
+    if (requestedFormat[0] != '\0' && strcmp(requestedFormat, "auto") != 0) {
+      int64_t requested = 0;
+      if (strcmp(requestedFormat, "rgba16f") == 0) {
+        requested = GL_RGBA16F;
+      } else if (strcmp(requestedFormat, "rgba8") == 0) {
+        requested = GL_RGBA8;
+      } else if (strcmp(requestedFormat, "srgb8") == 0) {
+        requested = GL_SRGB8_ALPHA8;
+      }
+      if (requested != 0 && SupportsColorFormat(requested)) {
+        colorFormat = requested;
+        selectedBy = "debug_property";
+      } else {
+        VRB_WARN("QIYUCOLOR requested_format=%s unavailable; using automatic selection",
+                 requestedFormat);
+      }
+    }
+
+    if (colorFormat == 0 && SupportsColorFormat(GL_SRGB8_ALPHA8)) {
+      colorFormat = GL_SRGB8_ALPHA8;
+    }
+
+    if (colorFormat == 0) {
+      const int64_t fallbackFormats[] = {
+          GL_RGBA8, GL_RGB10_A2, GL_RGBA16F, GL_RGBA32F};
+      for (int64_t availableFormat : swapchainFormats) {
+        const auto fallbackEnd = fallbackFormats + sizeof(fallbackFormats) / sizeof(fallbackFormats[0]);
+        if (std::find(fallbackFormats, fallbackEnd, availableFormat) != fallbackEnd) {
+          colorFormat = availableFormat;
+          selectedBy = "runtime_order_fallback";
+          break;
+        }
+      }
+    }
+    CHECK_MSG(colorFormat != 0, "Runtime doesn't support an OpenXR color format suitable for Qiyu");
+    colorSwapchainFormat = colorFormat;
+    const char* srgbWriteState = !srgbWriteControlSupported ? "not_supported" : "disabled";
+    VRB_LOG("QIYUCOLOR selected_swapchain_format=0x%llx selection=%s srgb_write_control=%s",
+            static_cast<long long>(colorFormat), selectedBy, srgbWriteState);
+#elif OCULUSVR || PFDMXR
     const int64_t colorFormat = GL_SRGB8_ALPHA8;
+    CHECK_MSG(SupportsColorFormat(colorFormat), "Runtime doesn't support selected swapChain color format");
 #else
     const int64_t colorFormat = GL_RGBA8;
-#endif
     CHECK_MSG(SupportsColorFormat(colorFormat), "Runtime doesn't support selected swapChain color format");
+#endif
 
     CHECK(viewConfig.size() > 0);
 
@@ -1195,7 +1377,17 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
     return;
   }
 
-#if OCULUSVR || PICOXR || PFDMXR || QIYU
+#if defined(QIYU)
+  m.UpdateColorDiagnosticState();
+#endif
+
+#if defined(QIYU)
+  // The sRGB swapchain already carries the transfer function. Enabling the
+  // framebuffer conversion here would encode the already-sRGB content again.
+  if (m.srgbWriteControlSupported) {
+    glDisable(GL_FRAMEBUFFER_SRGB_EXT);
+  }
+#elif OCULUSVR || PICOXR || PFDMXR
   // Fix brigthness issue.
   glDisable(GL_FRAMEBUFFER_SRGB_EXT);
 #endif
@@ -1361,11 +1553,20 @@ DeviceDelegateOpenXR::BindEye(const device::Eye aWhich) {
     return;
   }
 
+#if defined(QIYU)
+  if (m.boundSwapChain) {
+    m.LogColorDiagnosticSample(m.boundSwapChain, m.boundEyeIndex);
+  }
+#endif
+
   if (m.boundSwapChain) {
     m.boundSwapChain->ReleaseImage();
   }
 
   m.boundSwapChain = m.eyeSwapChains[index];
+#if defined(QIYU)
+  m.boundEyeIndex = static_cast<uint32_t>(index);
+#endif
   m.boundSwapChain->AcquireImage();
   m.boundSwapChain->BindFBO();
   VRB_GL_CHECK(glViewport(0, 0, m.boundSwapChain->Width(), m.boundSwapChain->Height()));
@@ -1392,6 +1593,11 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
     VRB_ERROR("OpenXR EndFrame called while not in VR mode");
     return;
   }
+#if defined(QIYU)
+  if (m.boundSwapChain) {
+    m.LogColorDiagnosticSample(m.boundSwapChain, m.boundEyeIndex);
+  }
+#endif
   if (m.boundSwapChain) {
     m.boundSwapChain->ReleaseImage();
     m.boundSwapChain = nullptr;
@@ -1790,45 +1996,66 @@ DeviceDelegateOpenXR::EnterVR(const crow::BrowserEGLContext& aEGLContext) {
   VRB_LOG("OpenXR session created succesfully");
 
 #if defined(QIYU)
-  if (OpenXRExtensions::IsExtensionSupported(XR_FB_COLOR_SPACE_EXTENSION_NAME) &&
-      OpenXRExtensions::sXrEnumerateColorSpacesFB && OpenXRExtensions::sXrSetColorSpaceFB) {
+  const bool colorSpaceExtensionSupported =
+      OpenXRExtensions::IsExtensionSupported(XR_FB_COLOR_SPACE_EXTENSION_NAME);
+  const bool enumerateColorSpacesAvailable =
+      OpenXRExtensions::sXrEnumerateColorSpacesFB != nullptr;
+  const bool setColorSpaceAvailable = OpenXRExtensions::sXrSetColorSpaceFB != nullptr;
+  VRB_LOG("QIYUCOLOR extension=%s enumerate_proc=%s set_proc=%s",
+          colorSpaceExtensionSupported ? "supported" : "not_supported",
+          enumerateColorSpacesAvailable ? "available" : "unavailable",
+          setColorSpaceAvailable ? "available" : "unavailable");
+
+  if (!colorSpaceExtensionSupported) {
+    VRB_LOG("QIYUCOLOR selection=runtime_default reason=extension_not_supported");
+  } else if (!enumerateColorSpacesAvailable || !setColorSpaceAvailable) {
+    VRB_LOG("QIYUCOLOR selection=runtime_default reason=extension_function_unavailable");
+  } else {
     uint32_t colorSpaceCount = 0;
     XrResult colorSpaceResult = OpenXRExtensions::sXrEnumerateColorSpacesFB(
         m.session, 0, &colorSpaceCount, nullptr);
+    VRB_LOG("QIYUCOLOR enumerate_phase=count result=%d count=%u",
+            static_cast<int>(colorSpaceResult), colorSpaceCount);
     if (XR_FAILED(colorSpaceResult)) {
-      VRB_WARN("Could not enumerate Qiyu display color spaces: %d",
+      VRB_WARN("QIYUCOLOR enumerate_failed phase=count result=%d",
                static_cast<int>(colorSpaceResult));
     } else if (colorSpaceCount == 0) {
-      VRB_LOG("Qiyu runtime returned no display color spaces; keeping its default");
+      VRB_LOG("QIYUCOLOR enumerate_succeeded count=0 selection=runtime_default");
     } else {
       std::vector<XrColorSpaceFB> colorSpaces(colorSpaceCount);
       colorSpaceResult = OpenXRExtensions::sXrEnumerateColorSpacesFB(
           m.session, colorSpaceCount, &colorSpaceCount, colorSpaces.data());
+      VRB_LOG("QIYUCOLOR enumerate_phase=values result=%d count=%u",
+              static_cast<int>(colorSpaceResult), colorSpaceCount);
       if (XR_FAILED(colorSpaceResult)) {
-        VRB_WARN("Could not read Qiyu display color spaces: %d",
+        VRB_WARN("QIYUCOLOR enumerate_failed phase=values result=%d",
                  static_cast<int>(colorSpaceResult));
       } else if (colorSpaceCount == 0) {
-        VRB_LOG("Qiyu runtime returned an empty display color-space list; keeping its default");
+        VRB_LOG("QIYUCOLOR enumerate_succeeded phase=values count=0 selection=runtime_default");
       } else {
         bool supportsRec709 = false;
         for (uint32_t i = 0; i < colorSpaceCount; ++i) {
+          VRB_LOG("QIYUCOLOR color_space[%u]=%d%s", i,
+                  static_cast<int>(colorSpaces[i]),
+                  colorSpaces[i] == XR_COLOR_SPACE_REC709_FB ? " (REC709)" : "");
           if (colorSpaces[i] == XR_COLOR_SPACE_REC709_FB) {
             supportsRec709 = true;
-            break;
           }
         }
 
         if (supportsRec709) {
           colorSpaceResult = OpenXRExtensions::sXrSetColorSpaceFB(
               m.session, XR_COLOR_SPACE_REC709_FB);
+          VRB_LOG("QIYUCOLOR selection=REC709 set_result=%d",
+                  static_cast<int>(colorSpaceResult));
           if (XR_SUCCEEDED(colorSpaceResult)) {
-            VRB_LOG("Qiyu display color space set to REC709");
+            VRB_LOG("QIYUCOLOR selection_applied=REC709");
           } else {
-            VRB_WARN("Failed to set Qiyu display color space to REC709: %d",
+            VRB_WARN("QIYUCOLOR selection_failed=REC709 result=%d",
                      static_cast<int>(colorSpaceResult));
           }
         } else {
-          VRB_LOG("Qiyu runtime does not expose REC709; keeping its default color space");
+          VRB_LOG("QIYUCOLOR selection=runtime_default reason=REC709_not_exposed");
         }
       }
     }
@@ -1889,14 +2116,22 @@ DeviceDelegateOpenXR::EnterVR(const crow::BrowserEGLContext& aEGLContext) {
 
 void
 DeviceDelegateOpenXR::LeaveVR() {
-  CHECK_MSG(!m.boundSwapChain, "Eye swapChain not released before LeaveVR");
+  // Android HOME tears down the NativeActivity surface while the render loop
+  // can still be between BindEye() and EndFrame(). Release that acquired image
+  // before the runtime transitions the session; the old CHECK aborted here on
+  // Qiyu firmware. OpenXR session events are processed by the render loop, as
+  // in Thru3D's session_stopping/visible/focused handlers, rather than being
+  // re-entered synchronously from the lifecycle callback.
+  if (m.boundSwapChain) {
+    m.boundSwapChain->ReleaseImage();
+    m.boundSwapChain = nullptr;
+  }
   if (m.session == XR_NULL_HANDLE) {
     return;
   }
 #ifdef HVR
   xrRequestExitSession(m.session);
 #endif
-  ProcessEvents();
 }
 
 void

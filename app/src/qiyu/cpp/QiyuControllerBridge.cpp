@@ -16,7 +16,7 @@
 namespace crow {
 
 namespace {
-// Qiyu_Native_SDK_v1.0.0-compatible definitions (F:\vr-sdks\qiyu / ALVR).
+// Qiyu_Native_SDK_v1.0.0-compatible definitions (vendor Qiyu Native SDK / ALVR).
 enum qiyu_ButtonType : int {
   BT_None      = 0,
   BT_Trigger   = 0x01,
@@ -243,10 +243,30 @@ bool QiyuControllerBridge::ApplyControllerState(int32_t index, bool leftHanded,
     delegate.SetButtonState(index, ControllerDelegate::BUTTON_B, device::kImmersiveButtonB, byPressed, byTouched, byPressed ? 1.0f : 0.0f);
   }
 
-  // Qiyu reports the same BT_Home_Menu bit for both hands; its controller mapping
-  // maps left to /menu/click and right to /system/click. BUTTON_APP is Wolvic's
-  // browser Back action, so only expose the left-hand menu through this button.
-  const bool appMenuPressed = leftHanded && menuPressed;
+  // Qiyu reports BT_Home_Menu for BOTH hands. The runtime maps the left HOME to
+  // /menu/click (already bound as BUTTON_APP in OpenXRInputMappings.h) but maps
+  // the right HOME to /system/click, which Wolvic does not bind. On A091 firmware
+  // that leaves the right HOME handled solely by Qiyu's system HOME hotkey path:
+  // PhoneWindowManager.handleShortPressOnHome -> ActivityTrigger -> IOpenXRStatus
+  // .set_state, which deadlocks the vendor HAL and trips system_server's Watchdog
+  // instead of showing Wolvic's exit dialog.
+  //
+  // Expose both hands' BT_Home_Menu through BUTTON_APP so the right HOME becomes
+  // Wolvic's Back action -> showAppExitDialog(), exactly the path used by the
+  // in-VR Quit button and the left HOME. This is purely additive: every other
+  // button, axis, pose and haptic mapping stays untouched, the bridge remains
+  // enabled, and System.loadLibrary ordering is unchanged.
+  const bool appMenuPressed = menuPressed;
+
+  // Edge-gated diagnostic: lets logcat confirm the right HOME reached Wolvic
+  // (and that the system hotkey path is no longer the only consumer).
+  static bool sLastRightMenuPressed = false;
+  if (!leftHanded && menuPressed != sLastRightMenuPressed) {
+    sLastRightMenuPressed = menuPressed;
+    VRB_LOG("QIYU controller bridge: right HOME %s -> BUTTON_APP",
+            menuPressed ? "pressed" : "released");
+  }
+
   delegate.SetButtonState(index, ControllerDelegate::BUTTON_APP, -1, appMenuPressed, false,
                           appMenuPressed ? 1.0f : 0.0f);
 

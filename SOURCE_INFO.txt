@@ -1,0 +1,32 @@
+Wolvic Qiyu source handoff
+==========================
+
+Version: 1.11.38
+Branch: main
+Main repository HEAD before these source changes:
+  e544cd1634e5ea03a088827d6a23b9aaaa5d0db4
+
+Pinned submodules:
+  app/src/main/cpp/KTX-Software
+    5ab6d7595e6d1f1e9ab5d7bfcced612dc44dd07a
+  app/src/main/cpp/tinygltf
+    a83211097dacb55742f68b965564170818cf5c6f
+  app/src/main/cpp/vrb
+    7359201476f74d086e5f2bbd0eef9dbac7d198c9
+  app/src/main/cpp/vrb/third_party/gliml
+    aea9653b2e3a98de647087c04d9c8337c8683f92
+
+Handoff and verification documents:
+  docs/qiyu-source-handoff-1.11.38.md
+  docs/qiyu-exit-freeze-fix-changelog.md
+
+Build:
+  ./gradlew assembleQiyuArm64GeckoGenericDebug
+  or on Windows:
+  .\gradlew.bat assembleQiyuArm64GeckoGenericDebug
+
+Official release:
+  Wolvic-qiyu-1.11.38-release-arm64-signed.apk
+
+No local user path, device IP, personal SDK location, keystore, token,
+or machine-specific configuration is intentionally included.
